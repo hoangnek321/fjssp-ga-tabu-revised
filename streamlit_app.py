@@ -9,11 +9,12 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from fjssp_data import JOBS, dataframes, default_data, expand_job_quantities, from_dataframes, validate_data
+from fjssp_experiments import MAX_SEED, export_history, parse_seeds, record_run, summarize_runs
 from fjssp_ga import run_ga
 
 
 st.set_page_config(
-    page_title="FJSSP · Điều độ bằng GA",
+    page_title="FJSSP · Điều độ bằng GA–TS",
     page_icon="⚙️",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -51,11 +52,13 @@ SHEET_KEYS = {
 
 
 def _init_state() -> None:
+    if "seed_history" not in st.session_state:
+        st.session_state.seed_history = []
+        st.session_state.history_excel = None
     if "source_frames" not in st.session_state:
         st.session_state.source_frames = dataframes(default_data())
         st.session_state.source_name = "Dữ liệu mẫu"
         st.session_state.source_digest = "sample"
-        st.session_state.result_bundle = None
         st.session_state.input_error = ""
         for job in JOBS:
             st.session_state[f"include_{job}"] = True
@@ -108,7 +111,6 @@ def _load_workbook(uploaded) -> None:
         st.session_state.source_name = uploaded.name
         st.session_state.source_digest = digest
         st.session_state.input_error = ""
-        st.session_state.result_bundle = None
         available = set(data.jobs)
         for job in JOBS:
             st.session_state[f"include_{job}"] = job in available
@@ -122,7 +124,6 @@ def _use_sample() -> None:
     st.session_state.source_name = "Dữ liệu mẫu"
     st.session_state.source_digest = "sample"
     st.session_state.input_error = ""
-    st.session_state.result_bundle = None
     for job in JOBS:
         st.session_state[f"include_{job}"] = True
         st.session_state[f"quantity_{job}"] = 1
@@ -167,15 +168,17 @@ def _validate_ga(values: dict) -> list[str]:
     if n - elite <= 0 or (n - elite) % 2:
         errors.append("N − Elitism phải là số dương chẵn để tạo đủ cặp con.")
     tabu_count = values.get("tabu_individuals", 0)
-    if tabu_count < 0 or tabu_count > n - elite:
-        errors.append("Số cá thể chạy Tabu phải nằm trong khoảng từ 0 đến N − Elitism.")
+    if tabu_count < 1 or tabu_count > n - elite:
+        errors.append("Số cá thể chạy Tabu phải nằm trong khoảng từ 1 đến N − Elitism.")
     if values.get("tabu_tenure", 1) < 1 or values.get("tabu_iterations", 1) < 1:
         errors.append("Bộ nhớ Tabu và số bước tìm kiếm phải lớn hơn 0.")
     for label in ("pc", "pm_os", "pm_ms"):
         if not 0 <= values[label] <= 1:
             errors.append(f"{label} phải nằm trong [0, 1].")
-    if values["max_generations"] < 1 or values["stagnation_limit"] < 1:
-        errors.append("Số thế hệ tối đa và giới hạn không cải thiện phải lớn hơn 0.")
+    if values["max_generations"] < 2:
+        errors.append("Cần ít nhất 2 thế hệ để tạo thế hệ mới và chạy Tabu.")
+    if values["stagnation_limit"] < 1:
+        errors.append("Giới hạn không cải thiện phải lớn hơn 0.")
     return errors
 
 
@@ -185,7 +188,7 @@ def _export_results(bundle: dict) -> bytes:
         bundle["result"].evaluation.schedule.to_excel(writer, sheet_name="Schedule", index=False)
         bundle["result"].evaluation.jobs.to_excel(writer, sheet_name="Jobs", index=False)
         bundle["result"].history.to_excel(writer, sheet_name="Convergence", index=False)
-        params = bundle.get("params", {})
+        params = {**bundle.get("params", {}), "seed": bundle["result"].seed}
         pd.DataFrame([{"parameter": key, "value": value} for key, value in params.items()]).to_excel(
             writer, sheet_name="Run_Parameters", index=False,
         )
@@ -227,7 +230,9 @@ def _render_results(bundle: dict, dark: bool) -> None:
     late_count = int((evaluation.jobs["status"] == "Late").sum())
     on_time_count = int((evaluation.jobs["status"] == "On time").sum())
     st.markdown("<div class='section-kicker'>BÁO CÁO TỐI ƯU</div>", unsafe_allow_html=True)
-    st.markdown("### Kết quả lần chạy gần nhất")
+    st.markdown("### Lịch chi tiết")
+    record = bundle["record"]
+    st.caption(f"Lượt #{record['run_id']} · Seed {result.seed} · {record['input_source']}")
     metric_cols = st.columns(4)
     metrics = [
         ("Giá trị mục tiêu Z", f"{evaluation.z:,.2f}", "Càng thấp càng tốt", "blue"),
@@ -242,14 +247,11 @@ def _render_results(bundle: dict, dark: bool) -> None:
             unsafe_allow_html=True,
         )
     st.caption(f"Điều kiện dừng: {result.reason}")
-    params = bundle.get("params", {})
-    if params.get("tabu_individuals", 0):
-        st.caption(
-            f"Tabu: tinh chỉnh {params['tabu_individuals']} cá thể con tốt nhất mỗi thế hệ · "
-            f"bộ nhớ {params['tabu_tenure']} bước · tối đa {params['tabu_iterations']} bước tìm kiếm cho mỗi cá thể."
-        )
-    else:
-        st.caption("Tabu đang tắt; lần chạy này chỉ dùng GA.")
+    params = bundle["params"]
+    st.caption(
+        f"Tabu · {params['tabu_individuals']} cá thể mỗi thế hệ · "
+        f"bộ nhớ {params['tabu_tenure']} bước · tối đa {params['tabu_iterations']} bước tìm kiếm mỗi cá thể"
+    )
 
     result_tabs = st.tabs(["📊  Tổng quan", "📅  Lịch & Gantt", "🧾  Chi tiết đơn"])
     with result_tabs[0]:
@@ -275,7 +277,7 @@ def _render_results(bundle: dict, dark: bool) -> None:
             legend={"orientation": "h", "y": 1.12, "x": 1, "xanchor": "right"},
         )
         st.plotly_chart(convergence, use_container_width=True, config={"displaylogo": False})
-        st.caption("Đường xanh là giá trị tốt nhất tích lũy; đường cam nét chấm là trung bình quần thể.")
+        st.caption("Đường cam là Z tốt nhất tích lũy. Đường xanh nét chấm là Z trung bình quần thể.")
     with result_tabs[1]:
         st.markdown("#### Biểu đồ Gantt theo máy")
         st.plotly_chart(_gantt_figure(evaluation.schedule, dark), use_container_width=True, config={"displaylogo": False})
@@ -288,13 +290,137 @@ def _render_results(bundle: dict, dark: bool) -> None:
 
     download_cols = st.columns([1, 1, 3])
     download_cols[0].download_button(
-        "⬇ Tải Excel kết quả", data=_export_results(bundle), file_name="ket_qua_dieu_do_GA_Tabu.xlsx",
+        "⬇ Tải Excel kết quả", data=_export_results(bundle), file_name=f"ket_qua_luot_{record['run_id']}_seed_{result.seed}.xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", use_container_width=True,
     )
     download_cols[1].download_button(
         "⬇ Tải lịch CSV", data=evaluation.schedule.to_csv(index=False).encode("utf-8-sig"),
-        file_name="lich_san_xuat_GA_Tabu.csv", mime="text/csv", use_container_width=True,
+        file_name=f"lich_luot_{record['run_id']}_seed_{result.seed}.csv", mime="text/csv", use_container_width=True,
     )
+
+
+def _run_seeds(data, params, seeds, context):
+    progress = st.progress(0.0, text="Đang chuẩn bị quần thể ban đầu…")
+    status = st.empty()
+    history = st.session_state.seed_history
+    completed = 0
+    total_runs = len(seeds)
+    for seed in seeds:
+        def on_generation(generation, total, best, average, elapsed):
+            if generation == 1 or generation % 5 == 0 or generation == total:
+                progress.progress(
+                    (completed + generation / total) / total_runs,
+                    text=f"Lượt {completed + 1}/{total_runs} · Seed {seed} · "
+                         f"Thế hệ {generation}/{total} · Z {best:.2f}",
+                )
+
+        try:
+            result = run_ga(data, params, seed, on_generation=on_generation)
+        except Exception as exc:
+            status.error(f"Đã lưu {completed}/{total_runs} lượt. Lượt seed {seed} gặp lỗi: {exc}")
+            return
+
+        record = record_run(len(history) + 1, result, params, context)
+        history.append({"record": record, "result": result, "params": params})
+        st.session_state.history_excel = None
+        st.session_state.history_group = record["group_id"]
+        st.session_state[f"history_run_{record['group_id']}"] = record["run_id"]
+        completed += 1
+        progress.progress(completed / total_runs, text=f"Đã hoàn thành {completed}/{total_runs} lượt.")
+    status.success(f"Đã lưu {completed} lượt GA–TS vào lịch sử.")
+
+
+def _seed_figure(records, summary, dark):
+    run_labels = [f"#{run_id}" for run_id in records["run_id"]]
+    is_best = records["z_best"].eq(summary["z_min"])
+    point_colors = ["#1e9d80" if best else "#d97757" for best in is_best]
+    figure = go.Figure(go.Scatter(
+        x=run_labels, y=records["z_best"], mode="markers", showlegend=False,
+        marker={"color": point_colors, "size": 12, "line": {"color": "white", "width": 1}},
+        customdata=records[["seed", "runtime_s", "generations"]],
+        hovertemplate="Lượt %{x} · Seed %{customdata[0]:.0f}<br>"
+                      "Z = %{y:.3f}<br>%{customdata[1]:.2f} giây · %{customdata[2]:.0f} thế hệ<extra></extra>",
+    ))
+    if summary["seeds"] > 1:
+        figure.add_hline(
+            y=summary["z_mean"], line_dash="dot", line_color="#87939d",
+            annotation_text="Z trung bình", annotation_position="top left",
+        )
+    figure.update_layout(
+        height=320, margin={"l": 8, "r": 18, "t": 28, "b": 10},
+        plot_bgcolor="rgba(0,0,0,0)", paper_bgcolor="rgba(0,0,0,0)",
+        font={"color": "#cbd5e1" if dark else "#344054", "family": "Arial, Segoe UI, sans-serif"},
+        xaxis={"title": "Lượt chạy", "type": "category", "categoryorder": "array", "categoryarray": run_labels},
+        yaxis={"title": "Giá trị Z", "gridcolor": "rgba(148,163,184,.18)", "zeroline": False},
+    )
+    return figure
+
+
+def _render_history(dark):
+    history = st.session_state.seed_history
+    st.markdown("### Lịch sử chạy GA–TS")
+    if not history:
+        st.info("Chạy một lần hoặc nhiều seed để xem kết quả và lịch sản xuất.")
+        return
+
+    groups = {}
+    for run in history:
+        groups.setdefault(run["record"]["group_id"], []).append(run)
+
+    group_id = st.selectbox(
+        "Cấu hình đã chạy",
+        options=list(reversed(groups)),
+        format_func=lambda key: (
+            f"{groups[key][0]['record']['input_source']} · "
+            f"Từ lượt #{groups[key][0]['record']['run_id']} · {len(groups[key])} lượt"
+        ),
+        key="history_group",
+        help="Mỗi cấu hình gồm cùng workbook, số lượng từng loại đơn và tham số GA–TS.",
+    )
+    selected_group = groups[group_id]
+    records = pd.DataFrame([run["record"] for run in selected_group])
+    summary = summarize_runs(records)
+    st.caption(f"{summary['runs']} lượt · {summary['seeds']} seed khác nhau")
+    metrics = st.columns(4)
+    for column, label, key in zip(
+        metrics, ("Z nhỏ nhất", "Z trung bình", "Z lớn nhất", "Độ lệch chuẩn Z"),
+        ("z_min", "z_mean", "z_max", "z_std"),
+    ):
+        value = summary[key]
+        column.metric(label, f"{value:,.3f}" if pd.notna(value) else "—")
+
+    st.plotly_chart(_seed_figure(records, summary, dark), use_container_width=True, config={"displaylogo": False})
+    st.caption("Chấm xanh đánh dấu Z thấp nhất. Di chuột qua mỗi chấm để xem seed, thời gian và số thế hệ.")
+    if summary["seeds"] == 1:
+        st.caption("Cần ít nhất hai seed khác nhau để tính độ lệch chuẩn mẫu.")
+    if summary["runs"] > summary["seeds"]:
+        st.caption("Bảng và biểu đồ giữ mọi lượt. Thống kê Z dùng một kết quả cho mỗi seed.")
+
+    columns = {"run_id": "Lượt", "seed": "Seed", "z_best": "Z", "runtime_s": "Giây", "generations": "Thế hệ"}
+    st.dataframe(
+        records[list(columns)].round(3).rename(columns=columns),
+        use_container_width=True, hide_index=True,
+    )
+    if st.session_state.history_excel is None:
+        st.session_state.history_excel = export_history(history)
+    st.download_button(
+        "Tải Excel toàn bộ lịch sử",
+        data=st.session_state.history_excel,
+        file_name="lich_su_chay_GA_Tabu.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+    st.caption("Lịch sử trên app nằm trong phiên hiện tại. File Excel có lịch và kết quả của từng lượt.")
+
+    by_id = {run["record"]["run_id"]: run for run in selected_group}
+    run_id = st.selectbox(
+        "Chọn lượt để xem lịch và Gantt",
+        options=list(reversed(by_id)),
+        format_func=lambda key: (
+            f"#{key} · Seed {by_id[key]['record']['seed']} · Z {by_id[key]['record']['z_best']:.3f}"
+        ),
+        key=f"history_run_{group_id}",
+    )
+    _render_results(by_id[run_id], dark)
 
 
 def main() -> None:
@@ -346,7 +472,7 @@ def main() -> None:
     """, unsafe_allow_html=True)
 
     with st.sidebar:
-        st.markdown("## ⚙️ FJSSP · GA")
+        st.markdown("## ⚙️ FJSSP · GA–TS")
         st.caption("Bộ công cụ lập lịch phân xưởng linh hoạt")
         st.session_state.dark_mode = st.toggle("Giao diện tối", value=dark)
         st.divider()
@@ -400,7 +526,6 @@ def main() -> None:
                 st.checkbox(job, key=f"include_{job}", disabled=not exists, help=None if exists else "Loại này không có trong workbook.")
                 st.number_input(
                     f"Số đơn {job}", min_value=0, step=1,
-                    value=int(st.session_state.get(f"quantity_{job}", 1 if exists else 0)),
                     key=f"quantity_{job}", disabled=(not exists or not st.session_state.get(f"include_{job}", exists)),
                 )
         st.markdown("#### Tham số thuật toán di truyền")
@@ -410,7 +535,7 @@ def main() -> None:
             tournament = st.number_input("Tournament", min_value=2, value=int(ga_defaults["tournament_size"]), step=1, key=f"tournament_{st.session_state.source_digest[:10]}")
         with pcols[1]:
             elitism = st.number_input("Elitism", min_value=0, value=int(ga_defaults["elitism"]), step=1, key=f"elitism_{st.session_state.source_digest[:10]}")
-            generations = st.number_input("Số thế hệ tối đa", min_value=1, value=int(ga_defaults["max_generations"]), step=50, key=f"generations_{st.session_state.source_digest[:10]}")
+            generations = st.number_input("Số thế hệ tối đa", min_value=2, value=max(2, int(ga_defaults["max_generations"])), step=50, key=f"generations_{st.session_state.source_digest[:10]}")
         with pcols[2]:
             pc = st.slider("Lai ghép Pc", min_value=0.0, max_value=1.0, value=float(ga_defaults["pc"]), step=0.05, key=f"pc_{st.session_state.source_digest[:10]}")
             pm_os = st.slider("Đột biến OS", min_value=0.0, max_value=1.0, value=float(ga_defaults["pm_os"]), step=0.01, key=f"pm_os_{st.session_state.source_digest[:10]}")
@@ -420,12 +545,11 @@ def main() -> None:
         st.markdown("#### Tabu tinh chỉnh cá thể con")
         st.caption("Chọn các cá thể con có Z thấp nhất để tìm lân cận. Bộ nhớ Tabu lưu các bước đổi gần đây để tránh quay ngược; không lưu các nghiệm xấu. Mỗi bước xét tối đa 30 phương án lân cận để thời gian chạy hợp lý.")
         tabu_cols = st.columns(3)
-        max_tabu_individuals = max(0, int(population) - int(elitism))
         with tabu_cols[0]:
             tabu_individuals = st.number_input(
-                "Số cá thể chạy Tabu mỗi thế hệ", min_value=0, max_value=max(0, max_tabu_individuals),
-                value=min(int(ga_defaults["tabu_individuals"]), max(0, max_tabu_individuals)), step=1,
-                help="Chọn trong nhóm cá thể con mới tạo; 0 nghĩa là tắt Tabu.",
+                "Số cá thể chạy Tabu mỗi thế hệ", min_value=1,
+                value=max(1, int(ga_defaults["tabu_individuals"])), step=1,
+                help="Chọn từ 1 đến N − Elitism trong nhóm cá thể con mới tạo.",
                 key=f"tabu_individuals_{st.session_state.source_digest[:10]}",
             )
         with tabu_cols[1]:
@@ -442,18 +566,24 @@ def main() -> None:
                 help="Giới hạn số lần Tabu chuyển sang một lịch lân cận. Giá trị khởi đầu: 5.",
                 key=f"tabu_iterations_{st.session_state.source_digest[:10]}",
             )
-        submitted = st.form_submit_button("▶  Kiểm tra dữ liệu và chạy GA + Tabu", type="primary", use_container_width=True)
+        st.markdown("#### Seed và cách chạy")
+        seed_cols = st.columns(2)
+        with seed_cols[0]:
+            single_seed = st.text_input(
+                "Seed cho một lần chạy",
+                placeholder="Để trống để tạo seed ngẫu nhiên",
+            )
+            submitted = st.form_submit_button("Chạy một lần", type="primary", use_container_width=True)
+        with seed_cols[1]:
+            batch_seeds = st.text_input("Danh sách seed", value="1, 2, 3, 4, 5")
+            batch_submitted = st.form_submit_button("Chạy nhiều seed", use_container_width=True)
 
-    if submitted:
+    if submitted or batch_submitted:
         quantities = {
-            job: int(st.session_state[f"quantity_{job}"]) if st.session_state.get(f"include_{job}", False) else 0
+            job: int(st.session_state[f"quantity_{job}"])
+            if st.session_state.get(f"include_{job}", False) else 0
             for job in available
         }
-        errors = validate_data(base_data)
-        if not any(count > 0 for count in quantities.values()):
-            errors.append("Hãy chọn ít nhất một loại J và nhập số đơn lớn hơn 0.")
-        if any(count < 0 for count in quantities.values()):
-            errors.append("Số đơn không được âm.")
         params = {
             "population_size": int(population), "tournament_size": int(tournament), "elitism": int(elitism),
             "max_generations": int(generations), "stagnation_limit": int(stagnation),
@@ -461,39 +591,36 @@ def main() -> None:
             "tabu_individuals": int(tabu_individuals), "tabu_tenure": int(tabu_tenure),
             "tabu_iterations": int(tabu_iterations),
         }
-        errors.extend(_validate_ga(params))
+        errors = [*validate_data(base_data), *_validate_ga(params)]
+        if not any(count > 0 for count in quantities.values()):
+            errors.append("Hãy chọn ít nhất một loại J và nhập số đơn lớn hơn 0.")
+        if any(count < 0 for count in quantities.values()):
+            errors.append("Số đơn không được âm.")
+        try:
+            if batch_submitted:
+                seeds = parse_seeds(batch_seeds)
+            elif single_seed.strip():
+                seeds = parse_seeds(single_seed)
+                if len(seeds) != 1:
+                    errors.append("Chạy một lần chỉ nhận một seed.")
+            else:
+                seeds = [secrets.randbelow(MAX_SEED + 1)]
+        except ValueError as exc:
+            errors.append(str(exc))
+
+        if not errors:
+            expanded = expand_job_quantities(base_data, quantities)
+            errors = validate_data(expanded)
         if errors:
             for error in errors[:30]:
                 st.error(error)
         else:
-            st.session_state.result_bundle = None
-            expanded = expand_job_quantities(base_data, quantities)
-            errors = validate_data(expanded)
-            if errors:
-                for error in errors[:30]:
-                    st.error(error)
-            else:
-                progress = st.progress(0, text="Đang chuẩn bị quần thể ban đầu…")
-                status = st.empty()
-
-                def on_generation(generation, total, best, average, elapsed):
-                    if generation == 1 or generation % 5 == 0 or generation == total:
-                        progress.progress(min(generation / total, 1.0), text=f"Đang chạy thế hệ {generation}/{total} · Z tốt nhất {best:.2f}")
-                        status.caption(f"Thời gian {elapsed:.1f}s · Z trung bình quần thể {average:.2f}")
-
-                try:
-                    seed = secrets.randbelow(2**31 - 1)
-                    result = run_ga(expanded, params, seed, on_generation=on_generation)
-                    st.session_state.result_bundle = {
-                        "result": result,
-                        "quantities": quantities,
-                        "source_name": st.session_state.source_name,
-                        "params": params,
-                    }
-                    progress.progress(1.0, text="Hoàn tất lịch GA.")
-                    status.success(f"Đã lập lịch {sum(quantities.values())} đơn bằng GA + Tabu.")
-                except Exception as exc:
-                    st.error(f"Không chạy được thuật toán: {exc}")
+            context = {
+                "quantities": quantities,
+                "source_name": st.session_state.source_name,
+                "source_digest": st.session_state.source_digest,
+            }
+            _run_seeds(expanded, params, seeds, context)
 
     with st.expander("Xem nhanh các bảng dữ liệu trong workbook", expanded=False):
         preview_tabs = st.tabs(list(frames.keys()))
@@ -501,18 +628,7 @@ def main() -> None:
             with tab:
                 st.dataframe(frame, use_container_width=True, hide_index=True)
 
-    bundle = st.session_state.result_bundle
-    st.markdown("<div class='section-kicker'>02 · KẾT QUẢ PHÂN TÍCH</div>", unsafe_allow_html=True)
-    if bundle is None:
-        st.markdown("""
-        <div style="padding:36px 24px;border:1px dashed #6b7890;border-radius:18px;text-align:center;margin-top:16px">
-          <div style="font-size:34px">📊</div><h3>Kết quả sẽ xuất hiện ở đây</h3>
-          <p style="opacity:.72">Thiết lập dữ liệu và tham số, sau đó chạy GA + Tabu để xem lịch, Gantt và quá trình hội tụ.</p>
-        </div>
-        """, unsafe_allow_html=True)
-    else:
-        _render_results(bundle, dark)
+    _render_history(dark)
 
 
-_init_state()
 main()

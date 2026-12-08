@@ -1,19 +1,18 @@
-# FJSSP · Điều độ bằng GA
+# FJSSP · Lập lịch sản xuất nệm bằng GA–TS
 
-Ứng dụng web Python để nhập dữ liệu FJSSP, chọn số đơn cho từng loại J, chỉnh tham số GA, lập lịch và xem báo cáo.
+Ứng dụng Streamlit để chọn dữ liệu và số đơn, chạy GA kết hợp Tabu Search, xem lịch theo máy và đánh giá độ dao động của kết quả theo seed.
 
-## Chức năng
+## Chạy và xem kết quả
 
-- Chọn workbook Excel theo mẫu hoặc dùng bộ dữ liệu mẫu.
-- Chọn các loại J có trong lần lập lịch và đặt số đơn cho mỗi loại.
-- Chỉnh quần thể, tournament, elitism, số thế hệ, Pc, Pm OS, Pm MS và giới hạn dừng.
-- Tự tạo ngẫu nhiên mỗi lần chạy; không cần nhập seed.
-- Kết hợp Tabu để tinh chỉnh một số cá thể con tốt nhất mỗi thế hệ; có thể chỉnh số cá thể, độ dài bộ nhớ Tabu và số bước tìm kiếm.
-- Xem lịch, bảng hoàn thành từng đơn, đồ thị hội tụ và Gantt setup/gia công theo máy.
-- Tải kết quả thành Excel hoặc CSV.
-- Giao diện sáng/tối; mỗi người dùng có phiên làm việc riêng.
+1. Chọn workbook Excel hoặc dữ liệu mẫu. Chọn số đơn và tham số GA–TS.
+2. Bấm **Chạy một lần** để dùng một seed cố định hoặc để app tạo seed ngẫu nhiên. Bấm **Chạy nhiều seed** để chạy GA–TS một lượt cho mỗi seed trong danh sách, ví dụ `1, 2, 3, 4, 5`.
+3. Trong **Lịch sử chạy GA–TS**, chọn cấu hình đã chạy. Các lượt có cùng workbook, số lượng đơn và tham số GA–TS được gom chung, kể cả khi chạy ở các lần bấm khác nhau. Biểu đồ hiển thị Z của từng lượt, đánh dấu Z thấp nhất và kẻ đường trung bình khi có ít nhất hai seed khác nhau.
+4. Xem Z nhỏ nhất, trung bình, lớn nhất và độ lệch chuẩn mẫu. Nếu một seed được chạy lại, mọi lượt vẫn xuất hiện trong bảng và biểu đồ. Thống kê Z lấy lượt đầu tiên của mỗi seed trong cùng cấu hình.
+5. Dùng **Chọn lượt để xem lịch và Gantt** để mở kết quả của lượt cũ, gồm đồ thị hội tụ, lịch theo máy, chi tiết đơn và file Excel/CSV riêng. Tổ hợp cùng seed, dữ liệu và cấu hình cho phép chạy lại cùng lịch.
 
-Mã GA và tìm kiếm Tabu nằm trong `fjssp_ga.py`; mô hình dữ liệu nằm trong `fjssp_data.py`. Tabu cải thiện cá thể con trước khi tạo thế hệ tiếp theo, dùng chung bộ giải mã lịch và hàm mục tiêu Z.
+**Tải Excel toàn bộ lịch sử** để lưu lại khi đóng phiên. Excel có các sheet `Runs`, `Summary`, `Schedule`, `Jobs` và `Convergence`. Cột `run_id` liên kết kết quả chi tiết với từng lượt. Cột `group_id` liên kết thống kê với cấu hình tương ứng.
+
+Mô hình dữ liệu nằm trong `fjssp_data.py`. GA, tìm kiếm Tabu và giải mã lịch nằm trong `fjssp_ga.py`.
 
 ## Chạy trên máy cá nhân
 
@@ -21,9 +20,8 @@ Cài Python 3.10 trở lên. Mở PowerShell tại thư mục này và chạy:
 
 ```powershell
 py -m venv .venv
-.\.venv\Scripts\Activate.ps1
-py -m pip install -r requirements.txt
-py -m streamlit run streamlit_app.py
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m streamlit run streamlit_app.py
 ```
 
 Sau đó mở địa chỉ local mà Streamlit in ra trong cửa sổ lệnh.
